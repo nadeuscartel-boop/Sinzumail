@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="tl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sinzu Mail</title>
+<meta name="theme-color" content="#2536c9">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,800&display=swap">
+<style>
+:root{--blue:#2536c9;--ink:#121638;--paper:#fff;--page:#e9ecf8;--gold:#ffc53d;--muted:#575d82}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--ink);font:16px/1.5 "Bricolage Grotesque",system-ui,sans-serif;overflow-wrap:anywhere}
+header{background:var(--blue);color:#fff;padding:24px 16px 96px}
+.wrap{max-width:600px;margin:0 auto}
+h1{margin:0;font-size:32px;font-weight:800;letter-spacing:-.02em}
+header p{margin:4px 0 0;color:#dfe3ff}
+main{padding:0 16px 32px}
+.ticket{margin-top:-72px;background:var(--paper);border-radius:20px;filter:drop-shadow(0 10px 18px #12163826)}
+.top{padding:20px}
+#addr{font-size:clamp(22px,6.5vw,32px);font-weight:800;line-height:1.2;min-height:1.2em}
+.tear{position:relative;border-top:2px dashed #b9bfe0;margin:0 16px}
+.tear:before,.tear:after{content:"";position:absolute;top:-13px;width:24px;height:24px;border-radius:50%;background:var(--page)}
+.tear:before{left:-28px}.tear:after{right:-28px}
+.actions{display:flex;flex-wrap:wrap;gap:8px;padding:16px 20px 20px}
+button{font:inherit;font-weight:500;cursor:pointer;border:2px solid var(--blue);border-radius:10px;background:transparent;color:var(--blue);padding:10px 16px}
+button:disabled{opacity:.5}
+button:focus-visible,a:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
+#copy{flex:1;background:var(--blue);color:#fff}
+h2{font-size:20px;margin:32px 0 4px}
+#status{margin:0 0 8px;color:var(--muted)}
+.item{display:block;width:100%;text-align:left;background:var(--paper);border:2px solid transparent;color:var(--ink);padding:14px 16px;margin:8px 0}
+.item:hover{border-color:var(--blue)}
+.item b{display:block;font-weight:800}
+small{color:var(--muted);font-size:14px}
+.code{display:inline-block;background:var(--gold);color:var(--ink);border:0;border-radius:8px;padding:6px 14px;margin:8px 8px 0 0;font-size:24px;font-weight:800;letter-spacing:.08em;font-variant-numeric:tabular-nums}
+#view:not(:empty){background:var(--paper);border-radius:16px;padding:20px;margin-top:20px}
+#view h3{margin:0;font-size:22px;line-height:1.25}
+#view button{margin:12px 8px 12px 0}
+#view button.code{font-size:20px}
+pre{white-space:pre-wrap;font-family:inherit}
+iframe{width:100%;height:60vh;border:1px solid #d5d9ee;border-radius:8px;background:#fff}
+#toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--ink);color:#fff;padding:10px 18px;border-radius:99px;white-space:nowrap}
+#toast:empty{display:none}
+footer{margin-top:32px;color:var(--muted);font-size:14px}
+a{color:var(--blue)}
+</style>
+</head>
+<body>
+<header><div class="wrap">
+  <h1>Sinzu Mail</h1>
+  <p>Pansamantalang email para sa mga code at signup.</p>
+</div></header>
+<main><div class="wrap">
+  <section class="ticket" aria-label="Email address mo">
+    <div class="top"><small>Address mo</small><div id="addr">Gumagawa ng address...</div></div>
+    <div class="tear"></div>
+    <div class="actions"><button id="copy">Kopyahin ang address</button><button id="new">Bagong address</button></div>
+  </section>
+  <h2>Inbox</h2>
+  <p id="status" role="status"></p>
+  <div id="list"></div>
+  <div id="view"></div>
+  <footer>Email service mula sa <a href="https://mail.tm" target="_blank" rel="noopener">mail.tm</a></footer>
+</div></main>
+<div id="toast" role="status"></div>
+<script>
+const API = "https://api.mail.tm";
+const $ = id => document.getElementById(id);
+let acct = null, busy = false;
+
+function el(tag, text, cls) {
+  const e = document.createElement(tag);
+  if (text) e.textContent = text;
+  if (cls) e.className = cls;
+  return e;
+}
+function random(n) {
+  const abc = "abcdefghijklmnopqrstuvwxyz0123456789";
+  return Array.from(crypto.getRandomValues(new Uint8Array(n)), x => abc[x % 36]).join("");
+}
+async function call(path, opts = {}, token) {
+  const headers = {};
+  if (opts.body) headers["Content-Type"] = "application/json";
+  if (token) headers.Authorization = "Bearer " + token;
+  const res = await fetch(API + path, { ...opts, headers });
+  if (!res.ok) throw Object.assign(new Error("Error " + res.status), { status: res.status });
+  return res.status === 204 ? null : res.json();
+}
+const items = d => Array.isArray(d) ? d : d["hydra:member"] || [];
+const post = (path, data) => call(path, { method: "POST", body: JSON.stringify(data) });
+
+// kapag expired ang token, kumuha ng bago
+async function authed(a, path, opts) {
+  try { return await call(path, opts, a.token); }
+  catch (e) {
+    if (e.status !== 401) throw e;
+    a.token = (await post("/token", { address: a.address, password: a.password })).token;
+    save();
+    return call(path, opts, a.token);
+  }
+}
+function save() {
+  try { localStorage.setItem("sinzu", JSON.stringify(acct)); } catch (e) {}
+}
+function show() {
+  $("addr").textContent = acct.address;
+  $("view").replaceChildren();
+  $("list").replaceChildren();
+  refresh();
+}
+async function create() {
+  if (busy) return;
+  busy = true;
+  $("new").disabled = true;
+  $("status").textContent = "Gumagawa ng address...";
+  try {
+    const domain = items(await call("/domains")).find(d => d.isActive !== false).domain;
+    const a = { address: random(12) + "@" + domain, password: random(24) };
+    await post("/accounts", a);
+    a.token = (await post("/token", a)).token;
+    acct = a;
+    save();
+    show();
+  } catch (e) {
+    $("status").textContent = "Hindi nakagawa ng address (" + e.message + "). Subukan ulit.";
+    if (!acct) $("addr").textContent = "";
+  }
+  busy = false;
+  $("new").disabled = false;
+}
+function findCode(text) {
+  const near = text.match(/(?:code|otp|pin|verification)\D{0,40}?\b(\d{4,8})\b/i);
+  const any = text.match(/\b\d{6}\b/);
+  return near ? near[1] : any ? any[0] : "";
+}
+async function refresh() {
+  const a = acct;
+  if (!a) return;
+  try {
+    const mails = items(await authed(a, "/messages"));
+    if (a !== acct) return;
+    $("status").textContent = mails.length ? "" : "Naghihintay ng email...";
+    $("list").replaceChildren(...mails.map(m => {
+      const d = el("button", "", "item");
+      d.append(el("b", m.subject || "(walang subject)"),
+        el("small", m.from.address + " · " + new Date(m.createdAt).toLocaleString()));
+      const code = findCode((m.subject || "") + " " + (m.intro || ""));
+      if (code) d.append(el("br"), el("span", code, "code"));
+      d.onclick = () => openMail(a, m.id);
+      return d;
+    }));
+  } catch (e) {
+    $("status").textContent = "Hindi ma-check ang inbox (" + e.message + ").";
+  }
+}
+async function openMail(a, id) {
+  try {
+    const m = await authed(a, "/messages/" + id);
+    const html = [].concat(m.html || []).join("");
+    const text = m.text || new DOMParser().parseFromString(html, "text/html").body.textContent;
+    const parts = [el("h3", m.subject), el("small", m.from.address), el("br")];
+    const code = findCode(m.subject + " " + text);
+    if (code) {
+      const b = el("button", "Kopyahin ang code: " + code, "code");
+      b.onclick = () => copy(code);
+      parts.push(b);
+    }
+    const del = el("button", "Burahin");
+    del.onclick = async () => {
+      await authed(a, "/messages/" + id, { method: "DELETE" });
+      $("view").replaceChildren();
+      refresh();
+    };
+    parts.push(del);
+    if (html) {
+      // sandbox: walang script; CSP: walang tracking images
+      const f = el("iframe");
+      f.sandbox = "allow-popups allow-popups-to-escape-sandbox";
+      f.srcdoc = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:"><base target="_blank">' + html;
+      parts.push(f);
+    } else parts.push(el("pre", text));
+    $("view").replaceChildren(...parts);
+    $("view").scrollIntoView();
+  } catch (e) {
+    $("status").textContent = "Hindi mabuksan ang email (" + e.message + ").";
+  }
+}
+function copy(t) {
+  const manual = () => prompt("Kopyahin:", t);
+  if (!navigator.clipboard) return manual();
+  navigator.clipboard.writeText(t).then(() => {
+    $("toast").textContent = "Nakopya na";
+    setTimeout(() => $("toast").textContent = "", 1800);
+  }, manual);
+}
+$("copy").onclick = () => acct && copy(acct.address);
+$("new").onclick = () => {
+  if (!acct || confirm("Mawawala ang kasalukuyang address. Ituloy?")) create();
+};
+try { acct = JSON.parse(localStorage.getItem("sinzu")); } catch (e) {}
+acct ? show() : create();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>
